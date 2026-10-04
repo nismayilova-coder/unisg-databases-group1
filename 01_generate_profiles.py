@@ -83,6 +83,16 @@ INTEREST_OPENERS = [
     "Currently exploring {topic}.",
     "Spends most free time learning about {topic}.",
     "Focused on {topic} lately.",
+    "Really into {topic} these days.",
+    "Has been diving into {topic}.",
+    "Enjoys working on anything related to {topic}.",
+    "Can't stop thinking about {topic}.",
+    "Always experimenting with {topic}.",
+    "Spent the last year getting deeper into {topic}.",
+    "Drawn to {topic} more than anything else.",
+    "{topic} has been the main focus recently.",
+    "Keeps coming back to {topic}.",
+    "Tries to spend every free hour on {topic}.",
 ]
 
 PROJECT_CLOSERS = [
@@ -91,7 +101,34 @@ PROJECT_CLOSERS = [
     "Building a {project} on the side.",
     "Part of a student team working on a {project}.",
     "Looking to collaborate on a {project}.",
+    "Just wrapped up a {project}.",
+    "Currently in the middle of a {project}.",
+    "Started a {project} over the summer.",
+    "Still iterating on a {project} with a couple of friends.",
     "",  # sometimes omit entirely
+    "",
+]
+
+GOAL_SENTENCES = [
+    "Looking for people to build something with.",
+    "Open to new collaborations.",
+    "Likes pairing theory with hands-on projects.",
+    "Enjoys explaining technical ideas to non-technical people.",
+    "Tries to apply classroom concepts to real datasets.",
+    "Big fan of casual hackathons on weekends.",
+    "Always up for a good whiteboard session.",
+    "Prefers learning by building over reading textbooks.",
+    "",
+    "",
+    "",
+]
+
+FIELD_MENTIONS = [
+    "{field} student.",
+    "Studying {field}.",
+    "{field} major.",
+    "Comes from a {field} background.",
+    "In the {field} program.",
 ]
 
 PROJECT_NOUNS = [
@@ -112,20 +149,22 @@ def build_about(field: str, skills: list[str]) -> str:
     highlighted = random.sample(skills, k=min(len(skills), random.choice([1, 2])))
     topic = " and ".join(phrase_for(s) for s in highlighted)
 
-    opener = random.choice(INTEREST_OPENERS).format(topic=topic)
+    sentences = [random.choice(INTEREST_OPENERS).format(topic=topic)]
+
     closer = random.choice(PROJECT_CLOSERS)
     if closer:
-        closer = closer.format(project=random.choice(PROJECT_NOUNS))
+        sentences.append(closer.format(project=random.choice(PROJECT_NOUNS)))
 
-    sentences = [opener]
-    if closer:
-        sentences.append(closer)
+    goal = random.choice(GOAL_SENTENCES)
+    if goal:
+        sentences.append(goal)
 
-    # Occasionally mention the field explicitly, occasionally don't
     if random.random() < 0.4:
-        sentences.insert(0, f"{field} student.")
+        sentences.append(random.choice(FIELD_MENTIONS).format(field=field))
 
-    return " ".join(s for s in sentences if s)
+    random.shuffle(sentences)
+    sentences = [s[0].upper() + s[1:] for s in sentences]
+    return " ".join(sentences)
 
 
 def generate_profiles(n: int) -> list[dict]:
