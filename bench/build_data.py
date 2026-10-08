@@ -12,10 +12,6 @@ profiles from 01_generate_profiles.py (different seed), each embedded with the
 same all-MiniLM-L6-v2 model, so the larger datasets have real embeddings of
 distinct texts. Embeddings are cached in bench/cache/ so reruns are fast.
 
-(An earlier version made large datasets by adding noise to the 3,000 real
-vectors. That produced hundreds of near-equidistant copies per profile and made
-HNSW recall look artificially low, so it was replaced.)
-
 Usage: python bench/build_data.py 3000 100000 1000000
 """
 

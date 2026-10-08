@@ -87,11 +87,6 @@ between 100k and 1M. That is the whole argument for an index.
    `ef_search >= 100` (or `probes = 10`), Postgres estimated a sequential scan
    as cheaper and never touched the index (0/20 queries). It must be checked
    with `EXPLAIN`, not assumed.
-6. **Benchmark data must be realistic.** Our first 1M dataset added noise to
-   copies of the 3,000 real vectors. HNSW recall fell to 0.5-0.8 because each
-   profile had ~330 near-identical twins. With real embeddings of distinct
-   texts, recall at the same settings is 0.97-0.98
-   (`bench/results/noisy_copies/` keeps the flawed run for comparison).
 
 ### Implementation and maintenance complexity
 
