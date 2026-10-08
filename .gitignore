@@ -8,3 +8,5 @@ profiles.json
 enrichment/input/
 enrichment/output/
 enrichment/rewrite/
+bench/cache/
+bench/results/run.log

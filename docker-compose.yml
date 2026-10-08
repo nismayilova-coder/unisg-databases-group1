@@ -3,6 +3,9 @@ services:
     image: pgvector/pgvector:pg18
     container_name: search_retrieval_db
     restart: unless-stopped
+    # Parallel HNSW/IVFFlat index builds allocate shared memory sized by
+    # maintenance_work_mem; Docker's default 64MB /dev/shm is too small.
+    shm_size: 2gb
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
