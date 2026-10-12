@@ -1,6 +1,7 @@
 """
-Evaluates pure vector search vs. hybrid search, on both the original and the
-enriched bio embeddings, over a fixed set of test queries.
+Evaluates keyword, vector and fused search, each pure (no filters) and hybrid
+(with SQL filters), on the original bio, the enriched bio and the full
+profile text, over a fixed set of test queries.
 
 Each test query has two parts:
   - `filters`: the hard requirements in the query (field, degree, country,
@@ -11,7 +12,8 @@ Each test query has two parts:
 
 A returned profile counts as relevant only if it meets every filter AND is
 on-topic. The score is precision@k: the share of the top k results that are
-relevant. Misses are split into "broke a requirement" vs. "off-topic" to show
+relevant. Misses are split into "broke a requirement", "off-topic" and "no
+result" (keyword search returns nothing when no query word appears) to show
 why each setup fails.
 
 Note: relevance comes from the structured columns, not from the bio text the
@@ -60,14 +62,40 @@ QUERIES = [
     {"query": "Economics bachelor student into econometrics and causal inference",
      "filters": {"field": "Economics", "degree_level": "Bachelor"},
      "topic_skills": {"econometrics"}},
+    # Paraphrased queries: they avoid the skill-tag words, so a match has to
+    # come from meaning rather than shared words.
+    {"query": "someone who teaches computers to understand human language",
+     "filters": {},
+     "topic_skills": {"nlp"}},
+    {"query": "Finance master's student who measures and hedges potential losses",
+     "filters": {"field": "Finance", "degree_level": "Master"},
+     "topic_skills": {"risk-management"}},
+    {"query": "Mechanical engineering student building autonomous machines",
+     "filters": {"field": "Mechanical Engineering"},
+     "topic_skills": {"robotics"}},
+    {"query": "Psychology student who writes questionnaires for studies",
+     "filters": {"field": "Psychology"},
+     "topic_skills": {"survey-design"}},
+    {"query": "Computer Science student who protects systems from hackers",
+     "filters": {"field": "Computer Science"},
+     "topic_skills": {"security"}},
 ]
 
+# (name, search function, bio, apply filters?)
 SETUPS = [
-    ("pure / original", "original", False),
-    ("pure / enriched", "enriched", False),
-    ("hybrid / original", "original", True),
-    ("hybrid / enriched", "enriched", True),
+    ("keyword / original", search.keyword_search, "original", False),
+    ("keyword / enriched", search.keyword_search, "enriched", False),
+    ("keyword+filters / enriched", search.keyword_search, "enriched", True),
+    ("vector / original", search.vector_search, "original", False),
+    ("vector / enriched", search.vector_search, "enriched", False),
+    ("vector / profile", search.vector_search, "profile", False),
+    ("vector+filters / original", search.vector_search, "original", True),
+    ("vector+filters / enriched", search.vector_search, "enriched", True),
+    ("vector+filters / profile", search.vector_search, "profile", True),
+    ("fused+filters / enriched", search.fused_search, "enriched", True),
+    ("fused+filters / profile", search.fused_search, "profile", True),
 ]
+MISS_TYPES = ("broke requirement", "off-topic", "no result")
 
 
 def load_profiles(conn):
@@ -98,12 +126,6 @@ def judge(profile, test):
     return "relevant"
 
 
-def run_setup(conn, model, test, bio, hybrid, k):
-    if hybrid:
-        return search.hybrid_search(conn, model, test["query"], k=k, bio=bio, **test["filters"])
-    return search.pure_vector_search(conn, model, test["query"], k=k, bio=bio)
-
-
 def main():
     model = SentenceTransformer(search.MODEL_NAME)
     conn = psycopg2.connect(search.DB_DSN)
@@ -112,15 +134,17 @@ def main():
 
     k_max = max(K_VALUES)
     # scores[setup][k] -> list of precision values, one per query
-    scores = {name: {k: [] for k in K_VALUES} for name, _, _ in SETUPS}
-    misses = {name: {"broke requirement": 0, "off-topic": 0} for name, _, _ in SETUPS}
+    scores = {name: {k: [] for k in K_VALUES} for name, *_ in SETUPS}
+    misses = {name: dict.fromkeys(MISS_TYPES, 0) for name, *_ in SETUPS}
     per_query = []
 
     for test in QUERIES:
         row = {"query": test["query"]}
-        for name, bio, hybrid in SETUPS:
-            rows = run_setup(conn, model, test, bio, hybrid, k_max)
+        for name, search_fn, bio, use_filters in SETUPS:
+            filters = test["filters"] if use_filters else {}
+            rows = search_fn(conn, model, test["query"], k=k_max, bio=bio, **filters)
             verdicts = [judge(profiles[r[0]], test) for r in rows]
+            verdicts += ["no result"] * (k_max - len(verdicts))
             for k in K_VALUES:
                 scores[name][k].append(verdicts[:k].count("relevant") / k)
             for v in verdicts:
@@ -131,23 +155,26 @@ def main():
 
     conn.close()
 
-    setup_names = [name for name, _, _ in SETUPS]
+    setup_names = [name for name, *_ in SETUPS]
     lines = ["# Search evaluation", "",
              f"{len(QUERIES)} test queries, model `{search.MODEL_NAME}`. "
              "Relevant = meets every hard requirement in the query AND has a matching skill tag.", "",
              "## Average precision", "",
              "| setup | " + " | ".join(f"P@{k}" for k in K_VALUES)
-             + f" | broke requirement (of {len(QUERIES) * k_max}) | off-topic |",
-             "|---|" + "---|" * (len(K_VALUES) + 2)]
+             + f" | broke requirement (of {len(QUERIES) * k_max}) | off-topic | no result |",
+             "|---|" + "---|" * (len(K_VALUES) + len(MISS_TYPES))]
     for name in setup_names:
         avgs = " | ".join(f"{sum(scores[name][k]) / len(QUERIES):.2f}" for k in K_VALUES)
-        lines.append(f"| {name} | {avgs} | {misses[name]['broke requirement']} | {misses[name]['off-topic']} |")
+        miss_cols = " | ".join(str(misses[name][m]) for m in MISS_TYPES)
+        lines.append(f"| {name} | {avgs} | {miss_cols} |")
 
-    lines += ["", "## Precision@5 per query", "",
-              "| query | " + " | ".join(setup_names) + " |",
-              "|---|" + "---|" * len(setup_names)]
-    for row in per_query:
-        lines.append(f"| {row['query']} | " + " | ".join(f"{row[n]:.1f}" for n in setup_names) + " |")
+    # Per-query table is transposed (setups as rows) so it stays readable.
+    lines += ["", "## Precision@5 per query", ""]
+    lines += [f"Q{i}: {row['query']}  " for i, row in enumerate(per_query, 1)]
+    lines += ["", "| setup | " + " | ".join(f"Q{i}" for i in range(1, len(per_query) + 1)) + " |",
+              "|---|" + "---|" * len(per_query)]
+    for name in setup_names:
+        lines.append(f"| {name} | " + " | ".join(f"{row[name]:.1f}" for row in per_query) + " |")
 
     report = "\n".join(lines) + "\n"
     with open(RESULTS_FILE, "w") as f:
