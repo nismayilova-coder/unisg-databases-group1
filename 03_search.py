@@ -32,7 +32,7 @@ def _search(conn, model, query, k, bio, conditions, params):
     cur = conn.cursor()
     cur.execute(
         f"""
-        SELECT name, field, degree_level, home_country, skills, {text_col},
+        SELECT id, name, field, degree_level, home_country, skills, {text_col},
                {emb_col} <=> %s AS distance
         FROM users
         {where_clause}
@@ -84,7 +84,7 @@ def hybrid_search(conn, model, query, k=5, bio="enriched", field=None,
 
 def print_results(label, rows):
     print(f"\n--- {label} ---")
-    for name, field, degree, country, skills, bio_text, distance in rows:
+    for _id, name, field, degree, country, skills, bio_text, distance in rows:
         print(f"{distance:.4f}  {name:20s} {field:25s} {degree:8s} {country:15s} {skills}")
         print(f"        {bio_text}")
 
