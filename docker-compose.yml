@@ -3,6 +3,9 @@ services:
     image: pgvector/pgvector:pg18
     container_name: search_retrieval_db
     restart: unless-stopped
+    # Larger cache so benchmark indexes (up to 1M vectors) stay in memory.
+    command: postgres -c shared_buffers=2GB
+    shm_size: 2gb
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
