@@ -23,24 +23,32 @@ search must respect up-to-date structured filters (in stock, price). Keeping
 vectors next to that data removes a sync pipeline and gives transactional
 consistency.
 
-## Case 2: Notion moved vectors to a dedicated, object-storage-backed engine
+## Case 2: Uber puts vectors in its search engine (OpenSearch)
 
-Notion AI search embeds every workspace's pages: a multi-billion-object
-workload. It started (Nov 2023) on a dedicated vector database with
-provisioned "pod" clusters sharded by workspace, adding new cluster
-"generations" whenever capacity ran out. In May 2024 it moved to a serverless
-tier that separates storage from compute (about 50% cost cut). In late 2024 to
-Jan 2025 it migrated everything to turbopuffer, a vector engine built on object
-storage where each workspace is its own namespace, which removed sharding and
-generation routing. That cut search engine spend by 60% and improved p50 query
-latency from 70-100 ms to 50-70 ms. Embeddings are produced by Spark (later
-Ray) batch jobs that hand data off through S3, plus Kafka consumers for
-near-real-time page edits.
+Uber's item search covers more than 1.5 billion items (name, price and other
+attributes), each with an embedding of nearly 400 dimensions. Search was
+already keyword-based on Apache Lucene, and the first semantic version used
+Lucene's own HNSW index. Uber outgrew it because Lucene offered only one ANN
+algorithm and no GPU support. After evaluating Milvus and OpenSearch, it chose
+Amazon OpenSearch with the FAISS engine: the vectors sit in the same search
+documents as the item text and attributes, so keyword, filter and vector
+retrieval share one system.
 
-**Why not Postgres:** billions of vectors split across millions of
-independent tenants, a write-heavy re-embedding pipeline, and cost dominating
-the decision. Object storage holds the bulk data cheaply; compute is only paid
-for when a namespace is queried.
+The hard parts were operational. Data is prepared in Apache Hive and loaded in
+batches with Spark through OpenSearch's bulk API; tuning refresh, flush and
+merge settings cut a full ingest from 12.5 to 2.5 hours. Dropping `_source`
+and `doc_values` shrank the index from 11 TB to 4 TB. Against a target of
+100 ms p99 latency at 2,000 queries per second, the first setup reached
+250 ms; after tuning (one shard per node, more replicas) p99 fell below
+120 ms. Uber warns that if the HNSW graph does not fit in memory, queries take
+tens of seconds. Full index rebuilds are built on a separate cluster and
+switched over blue/green. Uber describes this as a 2024 prototype that now
+serves item search, with real-time updates (Flink) planned.
+
+**Why a search engine and not Postgres or a vector DB:** a keyword search
+stack already existed, and billions of vectors need a horizontally sharded,
+memory-heavy cluster. Adding vectors to that cluster gave hybrid search and
+existing operational tooling without introducing a third system.
 
 ## Decision framework
 
@@ -58,23 +66,23 @@ Start with vectors in Postgres (pgvector). It is the right call while:
 
 Move off Postgres when one of these breaks:
 
-1. **Index no longer fits in memory** (hundreds of millions to billions of
-   vectors), or index builds and rebuilds take too long for the write rate.
-   First move: a dedicated vector database (Qdrant, Milvus, Pinecone,
-   turbopuffer), keeping Postgres as the source of truth.
-2. **Massively multi-tenant, cost-driven workloads** (Notion): many small
-   independent indexes, mostly cold. First move: an object-storage-backed
-   engine with per-tenant namespaces.
-3. **A mature keyword search stack already exists** (Elasticsearch /
-   OpenSearch) and hybrid ranking is the main need. First move: add vector
-   fields there rather than introducing a third system.
-
-In all cases, object storage (S3) is the natural staging layer for bulk
-embedding jobs, so re-embedding after a model change is a batch job that does
-not touch the serving database until the swap.
+1. **Index no longer fits in memory on one machine** (hundreds of millions to
+   billions of vectors), or index builds take too long for the write rate.
+   Uber's 4 TB index needed a sharded cluster, and queries slowed to tens of
+   seconds whenever the graph spilled out of RAM. First move: a horizontally
+   scalable vector store (a dedicated vector database such as Milvus or
+   Qdrant, or a search engine), keeping Postgres as the source of truth.
+2. **A mature keyword search stack already exists** (Elasticsearch /
+   OpenSearch) and hybrid ranking is the main need (Uber). First move: add
+   vector fields there rather than introducing a third system.
+3. **Bulk re-embedding dominates the workload** (e.g. after an embedding
+   model change). First move: compute embeddings offline in batch jobs, stage
+   them in object storage or a warehouse (Uber uses Hive and Spark), and build
+   the new index on the side before switching traffic, as Uber's blue/green
+   rebuilds do.
 
 ## Sources
 
 - Instacart Engineering, "How Instacart Built a Modern Search Infrastructure on Postgres": https://tech.instacart.com/how-instacart-built-a-modern-search-infrastructure-on-postgres-c528fa601d54
 - InfoQ news coverage of the Instacart migration (Aug 2025): https://www.infoq.com/news/2025/08/instacart-elasticsearch-postgres
-- Notion, "Two years of vector search at Notion" (Feb 2026): https://www.notion.com/blog/two-years-of-vector-search-at-notion
+- Uber Engineering, "Powering Billion-Scale Vector Search with OpenSearch" (Dec 2025): https://www.uber.com/blog/powering-billion-scale-vector-search-with-opensearch/
