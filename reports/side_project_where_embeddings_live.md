@@ -85,4 +85,4 @@ Move off Postgres when one of these breaks:
 
 - Instacart Engineering, "How Instacart Built a Modern Search Infrastructure on Postgres": https://tech.instacart.com/how-instacart-built-a-modern-search-infrastructure-on-postgres-c528fa601d54
 - InfoQ news coverage of the Instacart migration (Aug 2025): https://www.infoq.com/news/2025/08/instacart-elasticsearch-postgres
-- Uber Engineering, "Powering Billion-Scale Vector Search with OpenSearch" (Dec 2025): https://www.uber.com/blog/powering-billion-scale-vector-search-with-opensearch/
+- Uber Engineering, "Powering Billion-Scale Vector Search with OpenSearch" (Dec 2025): https://www.uber.com/ch/en/blog/powering-billion-scale-vector-search-with-opensearch/
