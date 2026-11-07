@@ -8,7 +8,7 @@ Instacart's product search started on Elasticsearch, while the catalog itself
 lived in Postgres. Keeping two databases in sync was costly: prices,
 availability and discounts change constantly, and every change had to be
 re-written into denormalised search documents. Instacart moved keyword search
-into Postgres (GIN indexes, a modified `ts_rank`, `pg_trgm`), first tried FAISS
+into Postgres (GIN indexes, a modified `ts_rank`, `pg_trgm`), first tried FAISS (Meta's open-source vector search library)
 as a separate service for semantic retrieval, and then folded that into
 Postgres too with pgvector, so keyword and embedding retrieval run in one
 engine. The system runs on sharded Postgres with a normalised data model and
