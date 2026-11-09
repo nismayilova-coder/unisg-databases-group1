@@ -1,0 +1,7 @@
+size,precision,ef_search,build_s,index_mb,median_ms,p95_ms,recall_at_10
+100k,float32 (vector),40,12.4,195.3,2.02,3.05,0.91
+100k,float32 (vector),100,12.4,195.3,2.71,4.67,0.978
+100k,float32 (vector),200,12.4,195.3,4.05,5.53,0.99
+100k,float16 (halfvec),40,8.9,111.6,1.77,3.34,0.946
+100k,float16 (halfvec),100,8.9,111.6,2.43,3.64,0.972
+100k,float16 (halfvec),200,8.9,111.6,2.95,4.51,0.992

@@ -153,6 +153,11 @@ def benchmark_size(conn, label, writer):
     schema = f"bench_{label}"
     cur = conn.cursor()
     print(f"\n===== {schema} ({rows:,} rows) =====")
+    # Indexes left over from an interrupted run would make the exact-search
+    # ground truth below use them and return approximate results.
+    for index in ("bench_hnsw_idx", "bench_ivfflat_idx"):
+        cur.execute(f"DROP INDEX IF EXISTS {schema}.{index}")
+    conn.commit()
     queries = make_queries(cur, schema, rows)
 
     table_mb = {

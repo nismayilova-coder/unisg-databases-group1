@@ -1,12 +1,15 @@
-# Storage & Indexing on distinct real-text profiles (3k and 100k)
+# Storage & Indexing on distinct real-text profiles (3k, 100k, 1M)
 
 *Storage & Indexing team. Robustness check for the main benchmark
 (`reports/storage_indexing_benchmark.md` on the `Yijun` branch): the same
-designs and indexes, run on 100,000 profiles that are all different texts.
-Postgres 18 + pgvector 0.8.6 in Docker (8 GB RAM, `shared_buffers` 2 GB) on a
-MacBook. Scripts: `05_build_benchmark_data.py`, `06_benchmark.py`,
-`07_build_profiles.py`, `08_embed_profiles.py`. Raw results:
-`results/benchmark_3k.csv`, `results/benchmark_100k.csv`, `results/plans/`.*
+designs and indexes, run on up to 1,000,000 profiles that are all different
+texts, plus two experiments from Uber's OpenSearch case (index compression and
+latency under concurrent load). Postgres 18 + pgvector 0.8.6 in Docker (8 GB
+RAM, `shared_buffers` 2 GB, `maintenance_work_mem` 4 GB) on a MacBook.
+Scripts: `05_build_benchmark_data.py`, `06_benchmark.py`,
+`07_build_profiles.py`, `08_embed_profiles.py`, `09_halfvec_index.py`,
+`10_load_test.py`. Raw results: `results/benchmark_{3k,100k,1m}.csv`,
+`results/halfvec_100k.csv`, `results/load_100k.csv`, `results/plans/`.*
 
 ## Why a second dataset
 
@@ -32,8 +35,9 @@ benchmark on profiles where every bio is a different text.
   paragraphs, ~2,000 chars), `field` (occupation), `skills` (text[]),
   degree level, age, gender, state, city, career goal.
 - **Embedding:** all-MiniLM-L6-v2 (384-dim, cosine) of field + skills + bio,
-  the same model as the rest of the project (`08_embed_profiles.py`).
-- **Sizes:** 3k and 100k are the first N rows of a seeded shuffle, i.e.
+  the same model as the rest of the project (`08_embed_profiles.py`, ~150
+  profiles/s on the laptop GPU, ~1.7 h for 1M).
+- **Sizes:** 3k, 100k and 1M are the first N rows of a seeded shuffle, i.e.
   random samples of the same dataset, so only the row count changes.
 - **Spread check:** on 3,000-bio samples, the average similarity to each
   profile's nearest neighbour is 0.61 for Nemotron vs 0.77 for our enriched
@@ -56,13 +60,44 @@ without rebuilding.
   little noise). One warm-up pass, then one timed pass.
 - **Recall@10** against the exact top 10 from a full scan of the same table.
 - **Latency** is measured from Python (round trip through psycopg2), so it
-  includes ~1 ms of driver overhead the main benchmark (Postgres
+  includes ~1-2 ms of driver overhead the main benchmark (Postgres
   `Execution Time`) does not. Compare trends between the two reports, not
   absolute milliseconds.
 - Every index row runs with `enable_seqscan = off`, so it measures the index;
   `planner_uses_index` records whether Postgres would have picked it by itself.
 
 ## Results
+
+### Scaling (separate design unless noted)
+
+| Rows | Exact scan: separate / inline | HNSW ef_search=100: recall / median | IVFFlat probes=10: recall / median | HNSW build / size | IVFFlat build / size |
+|---|---|---|---|---|---|
+| 3k | 1.9 / 7.1 ms | 1.000 / 1.5 ms | (3 lists: 1.000) | 0.8 s / 6 MB | 0.1 s / 5 MB |
+| 100k | 25 / 107 ms | 0.972-0.980 / 2.9 ms | 0.978-0.984 / 5.9-6.5 ms | 14 s / 195 MB | 1.5 s / 157 MB |
+| 1M | 246 / 2,912 ms | 0.918-0.952 / 4.1-5.7 ms | 0.946-0.948 / 6.9-10.0 ms | 195-204 s / 1,953 MB | 60-72 s / 1,567 MB |
+
+Ranges are inline vs separate. Both designs get their own index build, and
+HNSW builds are not deterministic, so part of the inline/separate spread at
+the same setting is build-to-build variation (about ±0.03 recall).
+
+### 1M rows
+
+| Index | Setting | Inline: recall / median | Separate: recall / median |
+|---|---|---|---|
+| none (exact) | - | 1.000 / 2,912 ms | 1.000 / 246 ms |
+| HNSW | ef_search=10 | 0.782 / 2.3 ms | 0.734 / 2.3 ms |
+| HNSW | ef_search=40 (default) | 0.874 / 3.6 ms | 0.866 / 3.7 ms |
+| HNSW | ef_search=100 | 0.918 / 4.1 ms | 0.952 / 5.7 ms |
+| HNSW | ef_search=200 | 0.946 / 6.5 ms | 0.960 / 8.3 ms |
+| HNSW | ef_search=400 | 0.966 / 12.0 ms | 0.980 / 12.2 ms |
+| IVFFlat | probes=1 (default) | 0.614 / 2.9 ms | 0.616 / 2.1 ms |
+| IVFFlat | probes=5 | 0.892 / 5.8 ms | 0.878 / 4.4 ms |
+| IVFFlat | probes=10 | 0.948 / 10.0 ms | 0.946 / 6.9 ms |
+| IVFFlat | probes=20 | 0.972 / 17.8 ms | 0.974 / 12.5 ms |
+| IVFFlat | probes=100 | 0.994 / 84.2 ms | 0.988 / 60.0 ms |
+
+Storage at 1M: inline 5,477 MB in total (1,531 MB table + 3,870 MB TOAST);
+separate 3,750 MB (`users`) + 1,592 MB (`user_embeddings`, no TOAST).
 
 ### 100k rows
 
@@ -80,12 +115,7 @@ without rebuilding.
 | IVFFlat | probes=20 | 0.996 / 11.6 ms | 0.996 / 10.3 ms |
 | IVFFlat | probes=50 | 1.000 / 24.7 ms | 1.000 / 24.5 ms |
 
-| | Build | Index size |
-|---|---|---|
-| HNSW | 13.6-14.6 s | 195 MB |
-| IVFFlat | 1.5-1.6 s | 157 MB |
-
-Storage: inline 548 MB in total; separate 375 MB (`users`) + 159 MB
+Storage at 100k: inline 548 MB in total; separate 375 MB (`users`) + 159 MB
 (`user_embeddings`).
 
 ### 3k rows
@@ -98,66 +128,120 @@ Storage: inline 548 MB in total; separate 375 MB (`users`) + 159 MB
 | IVFFlat | probes=1 (default) | 0.840 / 1.4 ms | 0.836 / 1.3 ms |
 | IVFFlat | probes=2 | 0.962 / 2.0 ms | 0.960 / 1.7 ms |
 
-HNSW: 0.8 s, 5.9 MB. IVFFlat: 0.1 s, 4.7 MB. At `ef_search >= 100` and
-`probes >= 2` Postgres prefers a sequential scan at this size.
+At `ef_search >= 100` and `probes >= 2` Postgres prefers a sequential scan at
+this size.
 
-### Template data vs distinct data at 100k (recall@10)
+### Template data vs distinct data (HNSW recall@10)
 
-| Index, setting | Template profiles (main benchmark) | Distinct profiles (this report) |
+| Rows, setting | Template profiles (main benchmark) | Distinct profiles (this report) |
 |---|---|---|
-| Exact search | 0.995 (ties) | 1.000 |
-| HNSW, ef_search=40 | 0.955-0.985 | 0.932-0.940 |
-| HNSW, ef_search=100 | 0.995 | 0.972-0.980 |
-| IVFFlat, probes=1 | 0.760-0.785 | 0.736-0.770 |
-| IVFFlat, probes=10 | 0.945-0.960 | 0.978-0.984 |
+| 100k, exact search | 0.995 (ties) | 1.000 |
+| 100k, ef_search=40 | 0.955-0.985 | 0.932-0.940 |
+| 100k, ef_search=100 | 0.995 | 0.972-0.980 |
+| 1M, ef_search=40 | 0.970 | 0.866-0.874 |
+| 1M, ef_search=100 | 0.975 | 0.918-0.952 |
+| 1M, ef_search=200 | 0.980 | 0.946-0.960 |
 
 Different query sets (20 vs 50 queries), so differences of 1-2 points are
-within noise.
+within noise; the 1M gap is far larger than that.
+
+### Half-precision HNSW index (Uber: shrink the index), 100k, separate
+
+`09_halfvec_index.py` indexes `embedding::halfvec(384)` (2 bytes per dimension)
+while the table keeps full-precision vectors. Both indexes built in the same
+run on a quiet machine:
+
+| Index | Build | Size | ef_search=100: recall / median | ef_search=200: recall / median |
+|---|---|---|---|---|
+| float32 (`vector`) | 12.4 s | 195 MB | 0.978 / 2.7 ms | 0.990 / 4.1 ms |
+| **float16 (`halfvec`)** | **8.9 s** | **112 MB (-43%)** | **0.972 / 2.4 ms** | **0.992 / 3.0 ms** |
+
+### Concurrent load (Uber: p99 at a target QPS), 100k, separate
+
+`10_load_test.py`: 1-16 clients (separate processes, one connection each)
+query back to back for 15 s after a 3 s warm-up; 500 different query vectors.
+
+| Clients | HNSW ef_search=100: queries/s | p50 / p95 / p99 | No index: queries/s | p50 / p95 / p99 |
+|---|---|---|---|---|
+| 1 | 355 | 2.7 / 4.2 / 5.1 ms | 48 | 19.9 / 21.3 / 46.7 ms |
+| 2 | 696 | 2.8 / 4.4 / 5.3 ms | 78 | 25.6 / 29.0 / 31.6 ms |
+| 4 | 1,499 | 2.6 / 4.2 / 5.7 ms | 93 | 42.0 / 55.5 / 60.9 ms |
+| 8 | 1,992 | 3.8 / 6.6 / 9.0 ms | 102 | 75.1 / 114.7 / 141.9 ms |
+| 16 | 2,383 | 6.3 / 11.3 / 15.2 ms | 104 | 140.3 / 264.5 / 318.3 ms |
 
 ## Findings
 
-1. **The recommendation holds on distinct data: separate table + HNSW.**
-   HNSW is again faster than IVFFlat at every recall level (0.99 recall: 4-5 ms
-   vs ~11 ms) and degrades gracefully at low settings, where IVFFlat drops to
-   0.74.
-2. **HNSW needs a slightly higher `ef_search` on distinct data.** With
-   `ef_search=100`, recall is 0.97-0.98 here vs 0.995 on template data; 0.99
-   needs `ef_search=200`. Template data makes HNSW look a little better than it
-   is. For a matching product, `ef_search` 100-200 is the range to use.
-3. **Without an index, the inline table is 4.3x slower, and TOAST is the
-   reason.** With realistic, wide profiles the inline row (4.9 KB) does not fit
-   on a page together with its vector, so Postgres moves the vector out of line
-   into the TOAST table. Measured at 100k: the inline TOAST table is 387 MB vs
-   218 MB for the profile table alone; the 169 MB difference is the 100k
-   vectors (100k x 1.5 KB = 154 MB plus overhead). Every exact scan must fetch
-   each vector back from TOAST: 107 ms vs 25 ms on the narrow
-   `user_embeddings` table, whose vectors stay in the main table. On the short
-   template bios the gap was only 1.3-1.4x at 100k and 1M, so the gap depends
-   on how wide the profile is, and real profiles are wide.
-4. **With an index, the design does not matter.** Inline and separate are
-   within noise of each other for both HNSW and IVFFlat, because the index
-   stores its own copy of each vector.
-5. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
-   every setting and an exact scan of the separate table takes 1.9 ms. An index
-   is not worth its cost there. At 100k the exact scan takes 25 ms and recall
-   becomes a real choice.
+1. **Separate table is the right schema, and the gap grows with realistic
+   profiles.** With an index, inline and separate are equally fast, because
+   the index stores its own copy of each vector. Without one, the separate
+   table is 4x faster at 100k and 12x faster at 1M (246 ms vs 2.9 s). The
+   reason is TOAST: an inline row (4.9 KB) does not fit on a page with its
+   vector, so Postgres moves the vector out of line into the TOAST table
+   (at 100k the inline TOAST table is 169 MB larger than the profile table's,
+   ≈ 100k x 1.5 KB of vectors; at 1M, 3.9 GB vs 2.2 GB). Every exact scan has
+   to fetch each vector back. At 1M the inline table (5.5 GB) no longer fits
+   in memory either, while `user_embeddings` (1.6 GB, no TOAST) does. On the
+   short template bios the gap was only 1.3-1.4x.
+2. **Up to 100k, HNSW is the clear winner.** It reaches 0.99 recall in
+   4-5 ms vs ~11 ms for IVFFlat, and degrades gracefully at low settings,
+   where IVFFlat drops to 0.74. `ef_search` 100-200 is the range to use
+   (0.97-0.99 recall).
+3. **At 1M distinct profiles, HNSW with the default build settings loses its
+   edge.** Recall at `ef_search=100` falls to 0.92-0.95 (0.975 on template
+   data), and even `ef_search=400` reaches only 0.97-0.98. At recall ≈0.95-0.97
+   IVFFlat is about as fast (probes 10-20, 7-18 ms vs HNSW 6-12 ms), builds 3x
+   faster (1 min vs 3.3 min) and is 20% smaller. HNSW is still better when
+   speed matters more than the last few percent of recall, and it does not
+   need retraining as data grows. The likely fix is a denser graph (`m = 24-32`,
+   `ef_construction = 128+`), which costs more build time and memory: the
+   next experiment.
+4. **Template data makes indexes look better than they are.** On distinct
+   texts HNSW loses 2-3 points of recall at 100k and 3-10 points at 1M at the
+   same settings. Benchmarks should use data as varied as production data.
+5. **A half-precision index is a free win.** `halfvec` cut the HNSW index by
+   43% (195 -> 112 MB) and the build by 28%, with the same recall and slightly
+   faster queries. Since index memory is what eventually pushes vectors out of
+   Postgres (side project), this roughly doubles how many vectors one Postgres
+   can serve from RAM.
+6. **Under concurrent load, the index is what keeps tail latency flat.**
+   With HNSW, one laptop Postgres served ~2,000 queries/s with p99 = 9 ms
+   (8 clients) and 2,400 queries/s with p99 = 15 ms (16 clients). Without an
+   index, throughput saturates at ~100 queries/s and p99 climbs to 318 ms.
+   For scale: Uber's target was p99 < 100 ms at 2,000 queries/s, over
+   1.5 billion vectors on a cluster; at 100k vectors one Postgres meets that
+   target with a wide margin.
+7. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
+   every setting and an exact scan of the separate table takes 1.9 ms; an
+   index is not worth its cost there.
+
+## Recommendation (updated)
+
+- **Schema:** separate `user_embeddings` table.
+- **Index:** HNSW on `halfvec`, `m = 16, ef_construction = 64`, query with
+  `hnsw.ef_search = 100` (0.97-0.98 recall at 100k), 200 when 0.99 is needed.
+- **Beyond ~1M vectors:** re-tune the build (`m`, `ef_construction`) and
+  measure recall on real data before trusting the defaults; IVFFlat with
+  `probes` 10-20 is a reasonable, cheaper alternative if the data is static.
 
 ## Limitations
 
-- 50 queries; 35 of them start from an existing profile's vector, which makes
-  recall slightly optimistic. Small recall differences (< 0.02) between inline
-  and separate are noise.
-- One run on one laptop, warm cache, a single connection.
-- Nemotron is US general-population data, not students. This does not change
-  index behaviour, but it is not the Studyond population.
-- 1M rows: the embedding and benchmark are running; results will be added as
-  `results/benchmark_1m.csv`.
+- 50 queries per configuration; 35 of them start from an existing profile's
+  vector, which makes recall slightly optimistic. Recall differences < 0.03
+  between builds are noise.
+- One laptop, single run per configuration, warm cache; the load test runs
+  the clients on the same machine as the database.
+- Only the default HNSW build parameters were tested at 1M.
+- Nemotron is US general-population data (including minors and retirees), not
+  students. This does not change index behaviour, but it is not the Studyond
+  population.
 
 ## Reproduce
 
 ```bash
 python 07_build_profiles.py            # data/raw/nemotron/*.parquet -> data/profiles_1m.parquet
-python 08_embed_profiles.py 100000     # first 100k embeddings (resumable)
-python 05_build_benchmark_data.py 3k 100k
-python 06_benchmark.py 3k 100k
+python 08_embed_profiles.py            # all 1M embeddings (resumable; 100000 for the first 100k only)
+python 05_build_benchmark_data.py 3k 100k 1m
+python 06_benchmark.py 3k 100k 1m
+python 09_halfvec_index.py 100k
+python 10_load_test.py 100k
 ```
