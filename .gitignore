@@ -8,3 +8,4 @@ profiles.json
 enrichment/input/
 enrichment/output/
 enrichment/rewrite/
+data/

@@ -8,12 +8,15 @@ in two storage designs:
   separate: users(id, name, about, ...)                      profile columns
             user_embeddings(user_id -> users.id, embedding)  vectors only
 
-Only 3,000 real profiles exist, so larger sizes are made by copying them:
-row i takes the text of profile ((i-1) % 3000) + 1, and its embedding is that
-profile's `profile_embedding` plus small Gaussian noise, re-normalised to unit
-length. Rows 1-3000 keep their real embeddings unchanged. The noise keeps the
-copies close to (but not identical to) their source, so the data stays
-clustered by topic the way real profiles are, without exact duplicates.
+Rows are the first N profiles of data/profiles_1m.parquet (Nemotron personas,
+built by 07_build_profiles.py; ids are already shuffled, so the first N are a
+random sample) with their real embeddings from data/embeddings_1m.npy
+(08_embed_profiles.py). Every row is a different text, so every size is real
+data and the sizes differ only in how many rows they hold.
+
+The `details` column (~2,000 chars) makes rows wide on purpose: together with
+the 1.5 KB vector an inline row is well past Postgres's ~2 KB TOAST threshold,
+which is part of what the inline vs separate comparison measures.
 
 No indexes are built here (apart from primary keys); 06_benchmark.py builds
 and drops HNSW / IVFFlat indexes itself so each can be measured on its own.
@@ -21,55 +24,75 @@ and drops HNSW / IVFFlat indexes itself so each can be measured on its own.
 Usage: python 05_build_benchmark_data.py [3k 100k 1m]   (default: all sizes)
 """
 
+import csv
 import io
 import sys
 import time
 
 import numpy as np
 import psycopg2
-from pgvector.psycopg2 import register_vector
+import pyarrow.parquet as pq
 
 DB_DSN = "postgresql://postgres:postgres@localhost:5433/search_retrieval"
+PROFILES_FILE = "data/profiles_1m.parquet"
+EMBEDDINGS_FILE = "data/embeddings_1m.npy"
+DONE_FILE = "data/embeddings_done.txt"
 SIZES = {"3k": 3_000, "100k": 100_000, "1m": 1_000_000}
 DIM = 384
-NOISE_STD = 0.03   # per dimension; a copy stays at cosine ~0.85 to its source
-SEED = 42
 COPY_BATCH = 50_000
 
 PROFILE_COLUMNS = """
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
+    name TEXT,
     about TEXT NOT NULL,
-    enriched_about TEXT,
-    field TEXT NOT NULL,
+    details TEXT,
+    field TEXT,
     skills TEXT[] NOT NULL DEFAULT '{}',
     degree_level TEXT,
-    home_country TEXT,
-    languages TEXT[] NOT NULL DEFAULT '{}'
+    age INTEGER,
+    gender TEXT,
+    home_state TEXT,
+    home_city TEXT,
+    career_goal TEXT
 """
-COPY_COLUMNS = "name, about, enriched_about, field, skills, degree_level, home_country, languages"
+COLUMNS = ["id", "name", "about", "details", "field", "skills", "degree_level",
+           "age", "gender", "home_state", "home_city", "career_goal"]
 
 
-def load_source_embeddings(cur):
-    cur.execute("SELECT id, profile_embedding FROM public.users ORDER BY id")
-    rows = cur.fetchall()
-    assert [r[0] for r in rows] == list(range(1, len(rows) + 1)), "expected ids 1..N"
-    return np.array([r[1].to_numpy() for r in rows], dtype=np.float32)
+def pg_array(items):
+    """Python list -> Postgres array literal, e.g. {"a b","c"}."""
+    quoted = ('"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"' for s in items)
+    return "{" + ",".join(quoted) + "}"
 
 
-def make_embeddings(source, n, rng):
-    """Yield (start_id, block of embeddings) in batches of COPY_BATCH rows."""
-    n_src = len(source)
-    for start in range(0, n, COPY_BATCH):
-        ids = np.arange(start, min(start + COPY_BATCH, n))
-        block = source[ids % n_src].copy()
-        noisy = ids >= n_src
-        block[noisy] += rng.normal(0, NOISE_STD, (noisy.sum(), DIM)).astype(np.float32)
-        block /= np.linalg.norm(block, axis=1, keepdims=True)
-        yield start + 1, block
+def pg_vector(vec):
+    return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
 
-def build(conn, label, n, source):
+def batches(n):
+    """Yield (rows as lists of column values, vector literals), COPY_BATCH at a time."""
+    embeddings = np.load(EMBEDDINGS_FILE, mmap_mode="r")
+    done = 0
+    for batch in pq.ParquetFile(PROFILES_FILE).iter_batches(batch_size=COPY_BATCH,
+                                                            columns=COLUMNS):
+        rows = batch.to_pylist()[: n - done]
+        ids = [r["id"] for r in rows]
+        assert ids == list(range(done + 1, done + len(rows) + 1)), "expected ids 1..N in order"
+        vectors = [pg_vector(v) for v in embeddings[done:done + len(rows)]]
+        yield [[r[c] if c != "skills" else pg_array(r[c]) for c in COLUMNS] for r in rows], vectors
+        done += len(rows)
+        if done >= n:
+            return
+
+
+def copy_rows(cur, table, columns, rows):
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    buf.seek(0)
+    cur.copy_expert(f"COPY {table} ({', '.join(columns)}) FROM STDIN WITH (FORMAT csv)", buf)
+
+
+def build(conn, label, n):
     schema = f"bench_{label}"
     cur = conn.cursor()
     print(f"\n[{schema}] building {n:,} rows")
@@ -85,43 +108,21 @@ def build(conn, label, n, source):
             embedding vector({DIM}) NOT NULL
         )""")
 
-    # Profile text: copied from the real profiles in SQL, cycling through them.
-    n_src = len(source)
-    for table in ("users", "users_inline"):
-        cur.execute(f"""
-            INSERT INTO {schema}.{table} (id, {COPY_COLUMNS})
-            SELECT g, {COPY_COLUMNS}
-            FROM generate_series(1, %s) AS g
-            JOIN public.users u ON u.id = ((g - 1) %% %s) + 1
-            """, (n, n_src))
-
-    # Embeddings: generated in numpy, streamed in with COPY into a staging
-    # table, then copied into both designs.
-    cur.execute(f"CREATE TEMP TABLE staging (id INTEGER PRIMARY KEY, embedding vector({DIM}))")
-    rng = np.random.default_rng(SEED)
-    for start_id, block in make_embeddings(source, n, rng):
-        buf = io.StringIO()
-        for offset, vec in enumerate(block):
-            buf.write(f"{start_id + offset}\t[{','.join(f'{x:.6f}' for x in vec)}]\n")
-        buf.seek(0)
-        cur.copy_expert("COPY staging (id, embedding) FROM STDIN", buf)
-        print(f"  embeddings {start_id + len(block) - 1:,}/{n:,}", end="\r")
+    loaded = 0
+    for rows, vectors in batches(n):
+        copy_rows(cur, f"{schema}.users", COLUMNS, rows)
+        copy_rows(cur, f"{schema}.users_inline", COLUMNS + ["embedding"],
+                  [row + [vec] for row, vec in zip(rows, vectors)])
+        copy_rows(cur, f"{schema}.user_embeddings", ["user_id", "embedding"],
+                  [[row[0], vec] for row, vec in zip(rows, vectors)])
+        loaded += len(rows)
+        print(f"  {loaded:,}/{n:,} rows", end="\r")
     print()
-
-    cur.execute(f"""
-        UPDATE {schema}.users_inline t SET embedding = s.embedding
-        FROM staging s WHERE s.id = t.id""")
-    cur.execute(f"""
-        INSERT INTO {schema}.user_embeddings (user_id, embedding)
-        SELECT id, embedding FROM staging""")
-    cur.execute("DROP TABLE staging")
     conn.commit()
 
-    # The UPDATE leaves dead row versions behind; VACUUM FULL rewrites the
-    # table compactly so both designs are measured in a clean state.
     conn.autocommit = True
     for table in ("users_inline", "users", "user_embeddings"):
-        cur.execute(f"VACUUM FULL ANALYZE {schema}.{table}")
+        cur.execute(f"VACUUM ANALYZE {schema}.{table}")
     conn.autocommit = False
 
     print(f"  done in {time.perf_counter() - t0:.0f}s")
@@ -129,12 +130,15 @@ def build(conn, label, n, source):
 
 def main():
     labels = sys.argv[1:] or list(SIZES)
-    conn = psycopg2.connect(DB_DSN)
-    register_vector(conn)
-    source = load_source_embeddings(conn.cursor())
-    print(f"Loaded {len(source)} source embeddings")
+    embedded = int(open(DONE_FILE).read())
     for label in labels:
-        build(conn, label, SIZES[label], source)
+        if SIZES[label] > embedded:
+            sys.exit(f"{label} needs {SIZES[label]:,} embeddings, only {embedded:,} done: "
+                     f"run python 08_embed_profiles.py {SIZES[label]}")
+
+    conn = psycopg2.connect(DB_DSN)
+    for label in labels:
+        build(conn, label, SIZES[label])
     conn.close()
 
 

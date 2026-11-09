@@ -51,7 +51,9 @@ SEED = 7
 # Build settings, recorded in the results. pgvector defaults for HNSW.
 HNSW_M = 16
 HNSW_EF_CONSTRUCTION = 64
-BUILD_SETTINGS = {"maintenance_work_mem": "2GB", "max_parallel_maintenance_workers": "4"}
+# 4GB so the 1M-row HNSW graph (~2-3 GB) is built fully in memory; pgvector
+# slows down sharply once the graph no longer fits.
+BUILD_SETTINGS = {"maintenance_work_mem": "4GB", "max_parallel_maintenance_workers": "4"}
 
 HNSW_EF_SEARCH = [10, 20, 40, 100, 200, 400]   # 40 is the pgvector default
 IVF_PROBES = [1, 2, 5, 10, 20, 50, 100]        # 1 is the pgvector default
