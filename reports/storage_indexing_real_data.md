@@ -8,8 +8,10 @@ latency under concurrent load). Postgres 18 + pgvector 0.8.6 in Docker (8 GB
 RAM, `shared_buffers` 2 GB, `maintenance_work_mem` 4 GB) on a MacBook.
 Scripts: `05_build_benchmark_data.py`, `06_benchmark.py`,
 `07_build_profiles.py`, `08_embed_profiles.py`, `09_halfvec_index.py`,
-`10_load_test.py`. Raw results: `results/benchmark_{3k,100k,1m}.csv`,
-`results/halfvec_100k.csv`, `results/load_100k.csv`, `results/plans/`.*
+`10_load_test.py`, `11_inspect_matches.py`, `12_new_students.py`. Raw
+results: `results/benchmark_{3k,100k,1m}.csv`, `results/halfvec_100k.csv`,
+`results/load_100k.csv`, `results/inspect_matches_1m.md`,
+`results/new_students_100k.csv`, `results/plans/`.*
 
 ## Why a second dataset
 
@@ -169,6 +171,34 @@ query back to back for 15 s after a 3 s warm-up; 500 different query vectors.
 | 8 | 1,992 | 3.8 / 6.6 / 9.0 ms | 102 | 75.1 / 114.7 / 141.9 ms |
 | 16 | 2,383 | 6.3 / 11.3 / 15.2 ms | 104 | 140.3 / 264.5 / 318.3 ms |
 
+### Manual check: what HNSW misses at 1M (`11_inspect_matches.py`)
+
+The five example queries from our slides, exact top 10 vs HNSW
+(`m=16, ef_construction=64`). Full tables with every profile:
+`results/inspect_matches_1m.md`.
+
+| Query | Found of true top 10 (ef 40 / 100) | What the misses were |
+|---|---|---|
+| "UX researcher who runs usability studies" | 10 / 10 | - |
+| "climate change, GIS and environmental fieldwork" | 10 / 10 | - |
+| "someone who knows machine learning and worked on chatbots" | 3 / 3 | Harmless: replaced by full-stack / ML engineers almost as similar (0.57-0.58 vs 0.59-0.62) |
+| "natural language processing research" | 4 / 4 | Lost the best match (an NLP research scientist, 0.50) and two AI researchers; returned technical writers and typists (0.32-0.33) |
+| "startup founder looking for a technical co-founder" | 0 / 0 | Missed all ten startup founders / CEOs (0.51-0.60); returned handymen and "aspiring entrepreneurs" (0.40-0.42) |
+
+### New students without rebuilding the index (`12_new_students.py`), 100k
+
+1,000 new profiles arrive after the index is built, each inserted in its own
+transaction. Half of the 50 queries start from a new student, so they check
+that new students can be found.
+
+| Strategy | Cost to add 1,000 students | Search median | Recall@10 (all / queries aimed at new students) |
+|---|---|---|---|
+| No index | 1.3 ms each (1.3 s) | 56.3 ms | 1.000 / 1.000 |
+| HNSW, insert into the graph | 5.0 ms each (5.0 s) | 3.6 ms | 0.996 / 0.996 |
+| HNSW, insert then rebuild | 1.4 ms each + 41 s rebuild | 4.3 ms | 0.996 / 0.996 |
+| IVFFlat built on old data, no rebuild | 1.9 ms each (1.9 s) | 7.6 ms | 0.998 / 1.000 |
+| Hybrid: HNSW on base + small unindexed table for new rows | 1.1 ms each (1.1 s) | 3.7 ms | 0.998 / 0.996 |
+
 ## Findings
 
 1. **Separate table is the right schema, and the gap grows with realistic
@@ -210,7 +240,26 @@ query back to back for 15 s after a 3 s warm-up; 500 different query vectors.
    For scale: Uber's target was p99 < 100 ms at 2,000 queries/s, over
    1.5 billion vectors on a cluster; at 100k vectors one Postgres meets that
    target with a wide margin.
-7. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
+7. **At 1M, HNSW fails on rare topics, and the average recall hides it.**
+   Reading the actual results for five text queries: HNSW was perfect for
+   common topics (UX design, environmental science) but found only 0-4 of the
+   true top 10 for rare ones. For "startup founder" it missed every founder and
+   returned handymen; raising `ef_search` from 40 to 100 did not help. The
+   greedy graph walk never reaches small, isolated groups. These five text
+   queries averaged 0.54 recall, while the benchmark's 50-query average was
+   0.92-0.95, because most benchmark queries start from an existing profile
+   and are easy to find. Not every miss hurts (for "chatbots" the replacements
+   were as good), so results should be read, not just counted.
+8. **New students do not need an index rebuild (at 100k).** Inserting
+   straight into HNSW costs 5 ms per sign-up (4x a plain insert) and new
+   students are found right away (0.996 recall). Rebuilding after each batch
+   cost 41 s for no gain in recall. A hybrid design (untouched HNSW plus a
+   small unindexed table for new rows, merged at query time) had the cheapest
+   inserts and the same speed and recall, but its side table must be folded
+   into the index periodically, since its scan grows with every sign-up.
+   IVFFlat also coped, because these new students resemble the old ones; new
+   kinds of profiles (data drift) would hurt it, and we did not test that.
+9. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
    every setting and an exact scan of the separate table takes 1.9 ms; an
    index is not worth its cost there.
 
@@ -226,8 +275,11 @@ query back to back for 15 s after a 3 s warm-up; 500 different query vectors.
 ## Limitations
 
 - 50 queries per configuration; 35 of them start from an existing profile's
-  vector, which makes recall slightly optimistic. Recall differences < 0.03
-  between builds are noise.
+  vector, which makes recall optimistic: at 1M, five real text queries
+  averaged 0.54 recall vs 0.92-0.95 for the full set (finding 7). Recall
+  differences < 0.03 between builds are noise.
+- The new-students test inserts profiles similar to the existing ones; it
+  does not cover drift (new kinds of profiles), where IVFFlat would degrade.
 - One laptop, single run per configuration, warm cache; the load test runs
   the clients on the same machine as the database.
 - Only the default HNSW build parameters were tested at 1M.
@@ -244,4 +296,6 @@ python 05_build_benchmark_data.py 3k 100k 1m
 python 06_benchmark.py 3k 100k 1m
 python 09_halfvec_index.py 100k
 python 10_load_test.py 100k
+python 11_inspect_matches.py           # needs bench_1m
+python 12_new_students.py 100000
 ```
