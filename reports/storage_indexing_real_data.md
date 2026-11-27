@@ -8,10 +8,11 @@ latency under concurrent load). Postgres 18 + pgvector 0.8.6 in Docker (8 GB
 RAM, `shared_buffers` 2 GB, `maintenance_work_mem` 4 GB) on a MacBook.
 Scripts: `05_build_benchmark_data.py`, `06_benchmark.py`,
 `07_build_profiles.py`, `08_embed_profiles.py`, `09_halfvec_index.py`,
-`10_load_test.py`, `11_inspect_matches.py`, `12_new_students.py`. Raw
-results: `results/benchmark_{3k,100k,1m}.csv`, `results/halfvec_100k.csv`,
-`results/load_100k.csv`, `results/inspect_matches_1m.md`,
-`results/new_students_100k.csv`, `results/plans/`.*
+`10_load_test.py`, `11_inspect_matches.py`, `12_new_students.py`,
+`13_hybrid_breakeven.py`. Raw results: `results/benchmark_{3k,100k,1m}.csv`,
+`results/halfvec_100k.csv`, `results/load_100k.csv`,
+`results/inspect_matches_1m.md`, `results/new_students_100k.csv`,
+`results/hybrid_breakeven_100k.csv`, `results/plans/`.*
 
 ## Why a second dataset
 
@@ -199,6 +200,38 @@ that new students can be found.
 | IVFFlat built on old data, no rebuild | 1.9 ms each (1.9 s) | 7.6 ms | 0.998 / 1.000 |
 | Hybrid: HNSW on base + small unindexed table for new rows | 1.1 ms each (1.1 s) | 3.7 ms | 0.998 / 0.996 |
 
+### Hybrid as new students keep arriving: when to rebuild (`13_hybrid_breakeven.py`), 100k
+
+The hybrid design from above, with the new-students table growing 1,000 at a
+time up to 20,000. Fast part = HNSW (`ef_search=100`) on the 100k base; slow
+part = exact scan of the unindexed new-students table; hybrid = both merged.
+Every 5,000 students the index is rebuilt over base + new students to
+measure the rebuild cost. Medians over 50 queries.
+
+| New students | Fast part | Slow part | Hybrid total | Recall: hybrid / index only | Full rebuild |
+|---|---|---|---|---|---|
+| 0 | 2.9 ms | - | 2.7 ms | 0.962 / 0.962 | 13.1 s |
+| 1,000 | 2.6 ms | 1.4 ms | 3.6 ms | 0.964 / 0.928 | |
+| 5,000 | 2.9 ms | 2.6 ms | 4.8 ms | 0.964 / 0.878 | 15.5 s |
+| 10,000 | 2.9 ms | 4.7 ms | 6.7 ms | 0.968 / 0.840 | 17.7 s |
+| 15,000 | 3.3 ms | 5.8 ms | 9.3 ms | 0.974 / 0.800 | 20.0 s |
+| 20,000 | 2.5 ms | 8.2 ms | 12.2 ms | 0.974 / 0.768 | 18.3 s |
+
+A freshly rebuilt index answers in 2.7-3.6 ms at every size, i.e. back to
+the fast part alone. All 21 steps: `results/hybrid_breakeven_100k.csv`.
+
+**Breakeven.** The slow part adds ~0.4 ms per search for every 1,000 new
+students. Rebuilding removes that but costs 13-20 s once. The rebuild pays
+off when the extra search time since the last rebuild exceeds the rebuild
+time, which depends on how often people search:
+
+| Searches per new sign-up | Rebuild after about |
+|---|---|
+| 1 (quiet app) | 9,000 new students |
+| 10 | 2,000 new students |
+| 100 | fewer than 1,000 new students |
+| 1,000 (busy app) | fewer than 1,000 new students |
+
 ## Findings
 
 1. **Separate table is the right schema, and the gap grows with realistic
@@ -259,7 +292,17 @@ that new students can be found.
    into the index periodically, since its scan grows with every sign-up.
    IVFFlat also coped, because these new students resemble the old ones; new
    kinds of profiles (data drift) would hurt it, and we did not test that.
-9. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
+9. **The hybrid's slow part grows linearly, so it needs a rebuild schedule.**
+   Each 1,000 unindexed new students add ~0.4 ms to every search (2.7 ms ->
+   12.2 ms at 20,000). Skipping the slow part is not an option: the index
+   alone loses the new students and recall falls from 0.96 to 0.77. With
+   rebuilds costing 13-20 s at 100k, a quiet app (1 search per sign-up)
+   should rebuild every ~9,000 new students, an app with 10 searches per
+   sign-up every ~2,000, and a busy app (100+) almost immediately. For busy
+   apps the hybrid is therefore not worth it: inserting straight into HNSW
+   (5 ms per sign-up, finding 8) avoids both the slow part and the rebuilds.
+   The hybrid suits quiet apps and bulk loads, where it keeps inserts cheapest.
+10. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
    every setting and an exact scan of the separate table takes 1.9 ms; an
    index is not worth its cost there.
 
@@ -298,4 +341,5 @@ python 09_halfvec_index.py 100k
 python 10_load_test.py 100k
 python 11_inspect_matches.py           # needs bench_1m
 python 12_new_students.py 100000
+python 13_hybrid_breakeven.py 100000 20000
 ```
