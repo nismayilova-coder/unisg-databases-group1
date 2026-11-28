@@ -1,3 +1,6 @@
+# benchmark scratch (bench/)
+bench/cache/
+bench/results/run.log
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
@@ -8,5 +11,4 @@ profiles.json
 enrichment/input/
 enrichment/output/
 enrichment/rewrite/
-bench/cache/
-bench/results/run.log
+data/
