@@ -232,6 +232,50 @@ time, which depends on how often people search:
 | 100 | fewer than 1,000 new students |
 | 1,000 (busy app) | fewer than 1,000 new students |
 
+### Filtered search: vector search plus a SQL filter (`14_filtered_search.py`), 1M
+
+In the manual coding of the 1M results, a query for a PhD student in biology
+returned seasoned biologists. Vector search ranks by meaning only, so it
+cannot enforce hard criteria. The usual fix is a SQL filter next to the
+vector ordering (`WHERE degree_level = 'Graduate' ORDER BY embedding <=> q
+LIMIT 10`). The dataset has no PhD level; `Graduate` is the closest.
+
+Exact top 5 for "PhD student in biology" (`results/filtered_example_1m.md`):
+
+| # | No filter | `WHERE degree_level = 'Graduate'` |
+|---|---|---|
+| 1 | Biological scientist, High school, 93 | Life/physical/social science technician, Graduate, 62 |
+| 2 | No occupation, Bachelor, 23 | Life/physical/social science technician, Graduate, 36 |
+| 3 | Life/physical/social science technician, Graduate, 62 | Teaching assistant, Graduate, 39 |
+| 4 | Life/physical/social science technician, Graduate, 36 | Teaching assistant, Graduate, 32 |
+| 5 | Biological scientist, Bachelor, 50 | Teaching assistant, Graduate, 32 |
+
+The filter enforces the degree. How good the ranking is within the filtered
+set is a search-quality question for the retrieval team.
+
+The catch for indexing: HNSW returns the `ef_search` (100) nearest rows first
+and the filter runs afterwards, so a selective filter leaves fewer than 10
+results. pgvector 0.8 can keep scanning until enough rows pass
+(`hnsw.iterative_scan`). We tested six filters from 100% to 0.01% of rows,
+30 queries each (18 text queries, 12 profile vectors), against the exact
+filtered top 10. Medians after a full warm-up pass.
+
+| Filter (share of rows) | HNSW default: rows returned / recall | HNSW + iterative scan (relaxed): rows / recall | Latency with iterative scan: inline / separate | Planner with B-tree on filter columns: plan, recall, latency (separate) |
+|---|---|---|---|---|
+| none (100%) | 10 / 0.86 | 10 / 0.86 | 5.8 / 6.2 ms | HNSW, 0.86, 6.3 ms |
+| Bachelor (15.8%) | 6.8 / 0.54 | 10 / 0.75 | 5.7 / 7.0 ms | HNSW, 0.75, 14 ms |
+| Graduate (9.5%) | 5.7 / 0.48 | 9.9 / 0.75 | 5.9 / 8.6 ms | HNSW, 0.75, 10 ms |
+| Graduate, age < 30 (0.9%) | 2.4 / 0.23 | 9.0 / 0.76 | 21 / 155 ms | HNSW, 0.76, 313 ms |
+| state WY (0.17%) | 0.2 / 0.02 | 10 / 0.85 | 124 / 1,573 ms | B-tree + exact sort, 1.00, 23 ms |
+| Graduate, state WY (0.01%, 110 rows) | 0.1 / 0.01 | 3.4 / 0.28 | 193 / 3,359 ms | B-tree + exact sort, 1.00, 1.9 ms |
+
+An exact filtered scan without any index takes 225-385 ms. The unfiltered
+HNSW recall here (0.86) is below the main benchmark's (0.92-0.95), because
+more of these queries are text queries (see finding 7). At 100k the pattern
+is the same with higher recall (0.93-0.95 with iterative scan):
+`results/filtered_search_100k.csv`. All modes and both designs:
+`results/filtered_search_1m.csv`.
+
 ## Findings
 
 1. **Separate table is the right schema, and the gap grows with realistic
@@ -305,6 +349,22 @@ time, which depends on how often people search:
 10. **The trade-off only appears with scale.** At 3k, HNSW is near-exact at
    every setting and an exact scan of the separate table takes 1.9 ms; an
    index is not worth its cost there.
+11. **Filters break HNSW unless iterative scan is on, and rare filters need a
+   B-tree instead.** With pgvector's default settings, filtering on
+   `Graduate` (9.5% of rows) returned only 5.7 of 10 results on average, and
+   a filter on 0.17% of rows returned almost nothing. This is silent: no
+   error, just fewer results. `hnsw.iterative_scan = relaxed_order` fixes the
+   count for filters down to about 1% at almost no cost (6-9 ms). For rarer
+   filters an ordinary B-tree on the filter column plus an exact sort is both
+   exact and fast (2-23 ms), and the planner chose it by itself for the state
+   filters. The weak spot is around 1%: the planner still picks HNSW, returns
+   9 of 10 with 0.76 recall, and takes 155-313 ms on the separate design.
+   **Storage matters here:** with the separate design every candidate the
+   iterative scan checks needs a join to `users` to read the filter column,
+   so rare filters were 7-17x slower than inline (1.6 s vs 124 ms for WY).
+   Copying the few filter columns (`degree_level`, `home_state`) into
+   `user_embeddings` should keep the table narrow and avoid the join; we did
+   not test this.
 
 ## Recommendation (updated)
 
@@ -314,6 +374,10 @@ time, which depends on how often people search:
 - **Beyond ~1M vectors:** re-tune the build (`m`, `ef_construction`) and
   measure recall on real data before trusting the defaults; IVFFlat with
   `probes` 10-20 is a reasonable, cheaper alternative if the data is static.
+- **Filtered search:** set `hnsw.iterative_scan = relaxed_order` (and re-sort
+  the results), add B-tree indexes on the filter columns so the planner can
+  switch to an exact scan for rare filters, and keep the filter columns next
+  to the vector (in `user_embeddings`) to avoid a join per candidate.
 
 ## Limitations
 
@@ -326,6 +390,10 @@ time, which depends on how often people search:
 - One laptop, single run per configuration, warm cache; the load test runs
   the clients on the same machine as the database.
 - Only the default HNSW build parameters were tested at 1M.
+- Filtered search: 30 queries per filter and one index build. Iterative scan
+  ran with pgvector's default `hnsw.max_scan_tuples` (20,000), which is why
+  the 0.01% filter still came back short. Copying filter columns into
+  `user_embeddings` and partial indexes were not tested.
 - Nemotron is US general-population data (including minors and retirees), not
   students. This does not change index behaviour, but it is not the Studyond
   population.
@@ -342,4 +410,5 @@ python 10_load_test.py 100k
 python 11_inspect_matches.py           # needs bench_1m
 python 12_new_students.py 100000
 python 13_hybrid_breakeven.py 100000 20000
+python 14_filtered_search.py 100k && python 14_filtered_search.py 1m
 ```
