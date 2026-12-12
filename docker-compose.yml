@@ -3,6 +3,11 @@ services:
     image: pgvector/pgvector:pg18
     container_name: search_retrieval_db
     restart: unless-stopped
+    # Larger cache so benchmark indexes (up to 1M vectors) stay in memory.
+    # shm_size must exceed maintenance_work_mem (4GB in 06_benchmark.py):
+    # parallel index builds allocate it as one shared-memory block.
+    command: postgres -c shared_buffers=2GB
+    shm_size: 6gb
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
