@@ -1,0 +1,61 @@
+rows,design,filter,selectivity_pct,mode,avg_returned,pct_queries_short,recall,median_ms,p95_ms,plan
+1000000,inline,none,100.0,exact,10,0.0,1.0,4383.81,17896.14,exact scan
+1000000,inline,Bachelor,15.816,exact,10,0.0,1.0,486.21,661.13,exact scan
+1000000,inline,Graduate,9.511,exact,10,0.0,1.0,382.06,513.34,exact scan
+1000000,inline,"Graduate, age < 30",0.909,exact,10,0.0,1.0,241.1,293.97,exact scan
+1000000,inline,state WY,0.169,exact,10,0.0,1.0,243.97,257.89,exact scan
+1000000,inline,"Graduate, state WY",0.011,exact,10,0.0,1.0,242.2,305.13,exact scan
+1000000,separate,none,100.0,exact,10,0.0,1.0,4138.09,5422.37,exact scan
+1000000,separate,Bachelor,15.816,exact,10,0.0,1.0,384.55,428.11,exact scan
+1000000,separate,Graduate,9.511,exact,10,0.0,1.0,312.73,320.35,exact scan
+1000000,separate,"Graduate, age < 30",0.909,exact,10,0.0,1.0,225.45,230.61,exact scan
+1000000,separate,state WY,0.169,exact,10,0.0,1.0,231.43,238.66,exact scan
+1000000,separate,"Graduate, state WY",0.011,exact,10,0.0,1.0,232.72,247.38,exact scan
+1000000,inline,none,100.0,hnsw,10,0.0,0.887,10.07,36.88,hnsw
+1000000,inline,none,100.0,hnsw strict,10,0.0,0.887,5.01,7.45,hnsw
+1000000,inline,none,100.0,hnsw relaxed,10,0.0,0.887,5.83,9.38,hnsw
+1000000,inline,Bachelor,15.816,hnsw,6.3,40.0,0.583,5.02,9.28,hnsw
+1000000,inline,Bachelor,15.816,hnsw strict,10,0.0,0.747,6.36,88.63,hnsw
+1000000,inline,Bachelor,15.816,hnsw relaxed,10,0.0,0.8,5.73,84.33,hnsw
+1000000,inline,Graduate,9.511,hnsw,5.7,46.7,0.517,4.92,6.56,hnsw
+1000000,inline,Graduate,9.511,hnsw strict,9.93,3.3,0.683,15.43,98.82,hnsw
+1000000,inline,Graduate,9.511,hnsw relaxed,9.93,3.3,0.77,5.91,86.93,hnsw
+1000000,inline,"Graduate, age < 30",0.909,hnsw,2.53,96.7,0.25,4.16,5.82,hnsw
+1000000,inline,"Graduate, age < 30",0.909,hnsw strict,9.13,13.3,0.687,27.56,156.55,hnsw
+1000000,inline,"Graduate, age < 30",0.909,hnsw relaxed,9.13,13.3,0.76,21.02,148.14,hnsw
+1000000,inline,state WY,0.169,hnsw,0.2,100.0,0.02,5.17,7.04,hnsw
+1000000,inline,state WY,0.169,hnsw strict,10,0.0,0.81,146.46,262.68,hnsw
+1000000,inline,state WY,0.169,hnsw relaxed,10,0.0,0.853,124.1,167.57,hnsw
+1000000,inline,"Graduate, state WY",0.011,hnsw,0.07,100.0,0.007,12.13,14.8,hnsw
+1000000,inline,"Graduate, state WY",0.011,hnsw strict,3.53,96.7,0.297,226.99,373.88,hnsw
+1000000,inline,"Graduate, state WY",0.011,hnsw relaxed,3.6,96.7,0.303,192.93,371.77,hnsw
+1000000,separate,none,100.0,hnsw,10,0.0,0.857,7.46,20.83,hnsw
+1000000,separate,none,100.0,hnsw strict,10,0.0,0.857,6.63,9.09,hnsw
+1000000,separate,none,100.0,hnsw relaxed,10,0.0,0.857,6.17,8.33,hnsw
+1000000,separate,Bachelor,15.816,hnsw,6.8,33.3,0.543,6.87,8.42,hnsw
+1000000,separate,Bachelor,15.816,hnsw strict,10,0.0,0.707,34.52,185.22,hnsw
+1000000,separate,Bachelor,15.816,hnsw relaxed,10,0.0,0.75,7.02,221.13,hnsw
+1000000,separate,Graduate,9.511,hnsw,5.67,46.7,0.477,5.69,8.5,hnsw
+1000000,separate,Graduate,9.511,hnsw strict,9.9,3.3,0.65,8.6,248.17,hnsw
+1000000,separate,Graduate,9.511,hnsw relaxed,9.9,3.3,0.75,8.6,198.29,hnsw
+1000000,separate,"Graduate, age < 30",0.909,hnsw,2.43,96.7,0.23,7.33,9.25,hnsw
+1000000,separate,"Graduate, age < 30",0.909,hnsw strict,9,13.3,0.653,151.17,3889.57,hnsw
+1000000,separate,"Graduate, age < 30",0.909,hnsw relaxed,9,13.3,0.757,154.55,3282.21,hnsw
+1000000,separate,state WY,0.169,hnsw,0.17,100.0,0.017,6.22,8.38,hnsw
+1000000,separate,state WY,0.169,hnsw strict,10,0.0,0.77,1646.6,2926.3,hnsw
+1000000,separate,state WY,0.169,hnsw relaxed,10,0.0,0.85,1573.02,3191.54,hnsw
+1000000,separate,"Graduate, state WY",0.011,hnsw,0.07,100.0,0.007,11.9,15.45,hnsw
+1000000,separate,"Graduate, state WY",0.011,hnsw strict,3.1,100.0,0.253,4305.52,6149.99,hnsw
+1000000,separate,"Graduate, state WY",0.011,hnsw relaxed,3.4,96.7,0.283,3359.01,4950.2,hnsw
+1000000,inline,none,100.0,planner,10,0.0,0.887,7.72,11.91,hnsw
+1000000,inline,Bachelor,15.816,planner,10,0.0,0.8,6.25,90.99,hnsw
+1000000,inline,Graduate,9.511,planner,9.93,3.3,0.77,6.06,90.52,hnsw
+1000000,inline,"Graduate, age < 30",0.909,planner,9.13,13.3,0.76,21.96,132.77,hnsw
+1000000,inline,state WY,0.169,planner,10,0.0,1.0,9.94,20.56,btree + sort
+1000000,inline,"Graduate, state WY",0.011,planner,10,0.0,1.0,1.55,2.2,btree + sort
+1000000,separate,none,100.0,planner,10,0.0,0.857,6.34,8.98,hnsw
+1000000,separate,Bachelor,15.816,planner,10,0.0,0.75,14.08,215.11,hnsw
+1000000,separate,Graduate,9.511,planner,9.9,3.3,0.75,10.49,189.88,hnsw
+1000000,separate,"Graduate, age < 30",0.909,planner,9,13.3,0.757,312.57,5318.61,hnsw
+1000000,separate,state WY,0.169,planner,10,0.0,1.0,23.31,25.99,btree + sort
+1000000,separate,"Graduate, state WY",0.011,planner,10,0.0,1.0,1.94,2.94,btree + sort
