@@ -12,3 +12,7 @@ enrichment/input/
 enrichment/output/
 enrichment/rewrite/
 data/
+
+# local run logs and scratch results
+results/*.log
+results/*_firstrun.csv

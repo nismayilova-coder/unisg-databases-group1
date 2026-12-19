@@ -1,0 +1,82 @@
+Loading the embedding model ...
+Query for the whole demo: "PhD student in biology"
+
+>>> Step 1: the two storage designs
+
+======================================================================
+STEP 1 - Two ways to store the same 1,000,000 vectors
+======================================================================
+   table                    main      TOAST   total (+indexes)
+   user_embeddings       1570 MB    0 bytes            3545 MB
+   users                 1518 MB    2178 MB            3750 MB
+   users_inline          1531 MB    3870 MB            5477 MB
+
+   users_inline    = A, vector inside the profile row (rows ~4.9 KB -> TOAST)
+   user_embeddings = B, only (user_id, vector), joined to users when needed
+
+>>> Step 2: exact search without an index
+
+======================================================================
+STEP 2 - Exact search (no index): compare with every row
+======================================================================
+   inline   (A):     3652 ms
+   separate (B):      219 ms
+
+   Plan (separate):
+   Limit  (cost=216172.38..216173.55 rows=10 width=12)
+     ->  Gather Merge  (cost=216172.38..332638.98 rows=1000001 width=12)
+           Workers Planned: 2
+           ->  Sort  (cost=215172.36..216214.03 rows=416667 width=12)
+
+   These 10 are the TRUE nearest profiles. We use them to score the index.
+
+>>> Step 3: the same search with the HNSW index
+
+======================================================================
+STEP 3 - HNSW index on the separate table
+======================================================================
+   ef_search  40 (default):    2.7 ms   recall@10 = 0.9
+   ef_search 100          :    3.1 ms   recall@10 = 0.9
+
+   Plan:
+   Limit  (cost=1640.83..1659.06 rows=10 width=12)
+     ->  Index Scan using user_embeddings_hnsw on user_embeddings  (cost=1640.83..1823848.00 rows=1000000 width=12)
+           Order By: (embedding <=> <query vector>)
+
+   Top 5 people (no filter):
+   1. Chastity Marrero         Biological scientist             High school  age 93
+   2. Anique Horn              Life physical / social science t Graduate     age 62
+   3. Amelita Hunnicutt        Life physical / social science t Graduate     age 36
+   4. Anita Fernandez          Biological scientist             Bachelor     age 50
+   5. Michelle Wagner          Biological scientist             Bachelor     age 51
+
+   The topic is right, but the level is not: no filter on degree.
+
+>>> Step 4: add a filter (young graduates only)
+
+======================================================================
+STEP 4 - Filter: graduates under 30 (about 0.9% of profiles)
+======================================================================
+   iterative scan OFF (default)  :  6 of 10 results      3.3 ms
+   iterative scan ON             : 10 of 10 results      5.3 ms
+
+   Top 5 people with the filter and iterative scan on:
+   1. Stephanie Conley         Teaching assistant               Graduate     age 29
+   2. Lucy Kirkland            Life physical / social science t Graduate     age 27
+   3. Efrain Nam               Life physical / social science t Graduate     age 27
+   4. Alyssa Quinones          Life physical / social science t Graduate     age 26
+   5. Diana Long               Teaching assistant               Graduate     age 29
+
+>>> Step 5: a new student signs up
+
+======================================================================
+STEP 5 - New student: insert into the HNSW index, search at once
+======================================================================
+   New profile: "Marine biology PhD student researching coral reef microbes and bleaching"
+   Insert (profile + vector, HNSW updated): 17.6 ms
+   Search "coral reef microbiology": 7.3 ms -> new student at rank 1
+   (Rolled back: the demo student is removed again.)
+
+======================================================================
+END OF DEMO
+======================================================================
